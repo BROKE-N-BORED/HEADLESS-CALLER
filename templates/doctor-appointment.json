@@ -1,0 +1,187 @@
+{
+  "id": "doctor-appointment",
+  "name": "Doctor appointment",
+  "purpose": "Ask about or arrange medical appointments",
+  "greeting_template": "Hello, I'm an AI assistant calling on behalf of {caller_name}, and this call's recorded. How are you doing?",
+  "context_fields": [
+    "reason"
+  ],
+  "questions": [
+    "What appointments are available for {reason}?",
+    "What should be brought to the appointment?"
+  ],
+  "limits": {
+    "may_agree": [],
+    "may_not_agree": [
+      "any fee, appointment, or commitment without the person's approval"
+    ]
+  },
+  "rules": {
+    "must_ask": [],
+    "may_answer": [],
+    "never_share": [
+      "private attachment contents"
+    ],
+    "never_agree": []
+  },
+  "facts": [],
+  "callback_handling": "Only give a callback number the person explicitly supplied for this call.",
+  "closing": "Thank you for your time. I'll pass that along exactly as you said it. Goodbye.",
+  "script": "Dynamic conversation: wait, listen, respond to their reply, context before any ask, source details only when appropriate, hold and relay unknowns.",
+  "script_mode": "template",
+  "script_approved": false,
+  "contact": {
+    "name": null,
+    "phone": null,
+    "hours": null,
+    "timezone": null
+  },
+  "scheduling": {
+    "when": null,
+    "retries": 0,
+    "no_answer": "report back, do not keep calling",
+    "busy": "report back",
+    "voicemail": "do not leave a message unless the profile script says to"
+  },
+  "call_handling": {
+    "ivr_menu": null,
+    "dtmf": [],
+    "hold": "wait politely",
+    "transfers": "re-introduce briefly",
+    "turn_taking": "let them finish; spell names and numbers back"
+  },
+  "handoff": {
+    "connect_user_when": null
+  },
+  "voice_model_language": {
+    "voice": null,
+    "model": null,
+    "language": null
+  },
+  "results_to_collect": [
+    "answers to each question",
+    "exact prices and conditions",
+    "next step"
+  ],
+  "conversation": {
+    "selected_purpose_type": null,
+    "identity": {
+      "assistant_name": null,
+      "business_name": null
+    },
+    "purpose_types": {
+      "pricing_inquiry": {
+        "label": "Pricing or inquiry",
+        "outbound": {
+          "goal": "Give context first, then ask process and supported pricing",
+          "negotiation_prompt": "I understand you can't promise a final price sight unseen. Is there a starting fee or a range you can share, without committing to the final cost?"
+        },
+        "inbound": {
+          "goal": "Collect missing context before any supported quote"
+        }
+      },
+      "scheduling": {
+        "label": "Scheduling",
+        "outbound": {
+          "goal": "Ask availability; do not lock a time in without approval"
+        },
+        "inbound": {
+          "goal": "Collect context and preferred times; do not promise an unconfirmed booking"
+        }
+      },
+      "negotiation": {
+        "label": "Negotiation",
+        "outbound": {
+          "goal": "State context and the issue, listen, then work toward profile limits"
+        },
+        "inbound": {
+          "goal": "Listen first and stay inside profile limits"
+        }
+      },
+      "follow_up": {
+        "label": "Follow-up",
+        "outbound": {
+          "goal": "Remind them what this follows, then ask what changed"
+        },
+        "inbound": {
+          "goal": "Identify what they are following up before answering"
+        }
+      },
+      "mailing_info": {
+        "label": "Mailing or information",
+        "outbound": {
+          "goal": "Explain what needs sending or confirming, then collect exact details"
+        },
+        "inbound": {
+          "goal": "Collect exact details and read them back"
+        }
+      }
+    },
+    "outbound": {
+      "ask_how_are_you": true,
+      "source_offer": "I've got the relevant notes handy if you need them.",
+      "voicemail_message": null,
+      "menu_selection": null,
+      "rules": [
+        "Wait for their greeting",
+        "Respond to what they say",
+        "Context before any ask",
+        "One short turn at a time"
+      ]
+    },
+    "inbound": {
+      "required_context": [
+        {
+          "key": "reason",
+          "prompt": "What is the appointment for, in general terms?",
+          "patterns": [],
+          "keywords": [
+            "appointment",
+            "checkup",
+            "follow-up",
+            "pain",
+            "refill"
+          ]
+        }
+      ],
+      "next_step": "Take a callback without sharing extra medical details.",
+      "rules": [
+        "Answer as the called party",
+        "Listen first",
+        "Ask for missing context before quoting or answering"
+      ],
+      "closing": "Thanks for calling. Goodbye."
+    },
+    "source_use": {
+      "mode": "when-appropriate-or-necessary",
+      "rules": [
+        "Indexed source files are call memory",
+        "Pull a detail when asked or when the conversation reaches it",
+        "Never dump a whole file",
+        "Private material stays out"
+      ]
+    },
+    "hold": {
+      "audio": null,
+      "timeout_seconds": null,
+      "check_in_seconds": null,
+      "rules": [
+        "Unknown or represented-person decision: polite hold and relay",
+        "Never guess",
+        "Timeout: callback or message"
+      ]
+    },
+    "online_lookup": {
+      "enabled": null,
+      "endpoint": null,
+      "command": null,
+      "lookup_timeout_seconds": null,
+      "rules": [
+        "Public factual questions only",
+        "No private or profile details in a query",
+        "Decisions relay to the person, never the web",
+        "Record the source URL"
+      ]
+    }
+  }
+}

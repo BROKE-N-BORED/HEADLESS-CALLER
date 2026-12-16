@@ -1,0 +1,14 @@
+# Local runtime / test artifacts — never push these
+.venv/
+__pycache__/
+*.pyc
+models/
+output/
+profiles/
+test-data-dynamic/
+test-data-wifi/
+*.wav
+*.onnx
+.env
+*credentials*
+*secret*
