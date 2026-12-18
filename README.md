@@ -64,7 +64,7 @@ transcripts, or logs (only SIP start lines are logged).
 
 1. CLI, JSON in/out: `.venv/bin/python caller_cli.py <operation>` with a
    JSON object on stdin.
-2. Real MCP stdio server: `.venv/bin/python caller_mcp.py` (27 tools)
+2. Real MCP stdio server: `.venv/bin/python caller_mcp.py` (40 tools)
 
 Operations: profile_create/list/get/update/delete/validate,
 attachment_add/list/get/remove, script_generate, script_set, prepare_call,
@@ -219,3 +219,148 @@ Still unproven: a real human, real LAN/provider/PSTN call, live barge-in
 while the AI is speaking, real online search provider, Ollama phrasing in a
 live call (no local server was running for the verified runs), and how the
 tuned Piper voice sounds to Joshua.
+
+## The phone app's PC side (the PC is the home)
+
+**For Joshua — starting it:** open this folder on the PC and double-click
+**HEADLESS-CALLER**. If Mint asks, choose Trust and Launch. That is the whole
+setup: the window opens already running, with three plain lines — Phone
+connected, Program ready, Your number. Press **Pair my phone**, open the app
+on the phone, and enter the big 6-digit code (it works once, for five
+minutes). No terminal, no addresses to copy in normal use, nothing to
+configure. Stop and Start are the only other controls.
+
+`caller/phone_home.py` runs our SIP server, the pairing service, network
+discovery, and the program's own registration together. The `phone` and
+`program` extensions create themselves with generated passwords: only the
+SIP HA1 hash is stored for the phone, the program password lives in the
+private 0600 `phone-home.json`, and neither appears in code, profiles,
+results, or logs. Ports on the WiFi network: SIP/TCP 5060, pairing HTTP
+5063, discovery UDP 5062 (`HEADLESS-CALLER-DISCOVER` → JSON with host, ports,
+domain). The app contract is `GET /status`, `POST /pair` (one-time code,
+five wrong tries kill it, returns the extension credentials plus a pair
+token), `POST /line` (pair token required), and `POST /handoff`. A QR
+square is drawn in the window only if the optional `qrcode` library is
+installed — the standard library has no QR encoder — and the code plus this
+PC's address always work; the QR payload text is shown either way.
+
+If the app provisions a carrier number, `/line` stores it as the private
+0600 `sip-line.json` that `caller/sip_provider.py` already understands, so
+the phone and the program share the same line and number with nobody copying
+credentials. CLI JSON and MCP gain `phone_status`, `phone_pair_code`,
+`phone_call` (the program rings the paired phone, profile-driven, fixed
+AI/recording disclosure unchanged, emergency numbers blocked here and in
+the server), `phone_home_serve`, and `line_status` (no account or secret in
+the output) — 40 MCP tools (the phone-control adapter below included).
+
+Handoff v1 is honest control-plane callback, not a live call transfer: the
+app can queue "have the program call me," the request shows in
+`phone_status`, and the next profile-driven `phone_call` rings the phone and
+clears it. SIP REFER transfer of a call already in progress is not
+implemented and not claimed. Dialling the program from the phone answers
+with a profile only when one is explicitly chosen for the home server;
+nothing is selected by default, and otherwise the program is present but
+politely unavailable rather than silent.
+
+Verified 2026-12-16 by `tests/test_phone_home.py` (exit 0, 127.0.0.1 only):
+extensions auto-created and program online; pairing code from a separate
+CLI process, wrong/reused/rate-limited codes refused, phone registered with
+digest auth; a Python mock carrier searched, provisioned a fictional
+555-01xx number, and its line was stored 0600 through `/line` and then used
+by the program for a digest-verified REGISTER; the program rang the phone
+profile-driven (1,056 RTP packets out, 326 back, DTMF "1" received by the
+phone endpoint, 1,382-packet / 27.57 s server recording, STT heard the $150
+fee, disclosure spoken, queued handoff cleared, presence back after the
+call); emergency INVITE refused by `phone_call` and by the server (403);
+CLI + MCP exercised; no secret in status, transcript, or stored hashes. The
+GUI was smoke-tested under Xvfb (auto-start, pairing code, status rows,
+stop), not seen on the real PC yet. Existing `test_wifi_system.py`,
+`test_sip_provider.py`, and `test_e2e.py` re-ran green after the change.
+
+Unproven: UDP discovery (listener binds, but this sandbox blocks UDP sendto
+with EPERM, so no probe has ever been answered here), the real Android app
+against this server, a real LAN/Mint PC, any real carrier line or number,
+NAT/internet exposure (this is a home WiFi system; do not port-forward it),
+TLS, live call transfer, and the GUI's look on Joshua's screen.
+
+The Android phone app itself is `phone-app/` (native, zero dependencies,
+debug APK built and core-tested against this real server; never on Joshua's
+phone yet) — see `phone-app/README.md`. The fresh 2026-12-16 lawful number
+hunt is `NUMBER-ROUTES.md`: no current free US number exists (Callcentric
+and IPComms free DIDs are discontinued), so the app layers app-to-program
+always, any existing SIP login, and a cheap carrier number only on Joshua's
+explicit priced confirmation.
+
+## Phone control link (phone-harness adapter)
+
+Joshua's order, 2026-12-18: build phone-harness into the phone caller
+program as "the missing link". `caller/phone_control.py` wraps the
+external [phone-harness](https://github.com/phone-harness/phone-harness)
+program (MIT, not vendored here) as an **optional** capability.
+
+**What it is:** a control link. phone-harness lets a program on the PC
+see a real Android phone's screen (screenshot plus the accessibility
+tree's text), and tap, type and scroll on it over ADB — USB or Wi-Fi —
+with nothing installed on the phone. That is the seam this adapter
+wraps: the documented `phone-harness` command reads a short Python
+script from stdin with helpers pre-imported (`ensure_device()`,
+`connection_state()`, `screenshot()`, `screen()`, `ui()`, `tap()`,
+`type_text()`, `scroll()`, `open_app()`), and `adb devices -l` reports
+device state. The adapter always selects the desk Android
+(`PHONE_HARNESS_PLATFORM=android`); the Phone Harness Cloud path is
+never used, and no cloud account exists here.
+
+**What it is NOT — said plainly:**
+
+- It moves fingers on a screen. It is **not an audio link**: call audio
+  still lives on the phone itself, or in the SIP phone <-> program path
+  above. The AI is not on any native-dialer audio path — there is no
+  native-dialer calling operation in this adapter at all.
+- It creates **no number, no mobile service and no PSTN access**. The
+  carrier/number situation is unchanged (`NUMBER-ROUTES.md`).
+- It does **not** automate TextNow, Google Voice, Talkatone or TextFree:
+  their packages (`com.textnow`,
+  `com.google.android.apps.googlevoice`, `com.talkatone.www`,
+  `com.pinger.textfree*`) are blocklisted, as are native dialer
+  packages, and the adapter refuses to open them or act while one is in
+  the foreground.
+- It never unlocks a phone or types a PIN, password or 2FA code, and it
+  changes no phone settings. A locked phone is reported as locked.
+
+**Operations** (CLI JSON and MCP, following the existing patterns):
+`phone_control_status`, `phone_control_devices`, `phone_control_screen`
+(screenshot PNG saved under `output/phone-control/`, plus screen text
+and the accessibility tree when the phone offers one),
+`phone_control_tap`, `phone_control_type`, `phone_control_scroll`,
+`phone_control_open_app` (package name; blocklist enforced), and
+`phone_control_call_setup` — a supervised action, requiring
+`{"supervised": true}` on every call, that only opens HEADLESS-CALLER's
+own app (`com.brokenbored.caller`) on the phone so the existing SIP
+path is used. It places and answers no call.
+
+**Status is honest and nothing is selected by default:**
+`phone_control_status` distinguishes `not_installed` (no
+phone-harness command on the PC), `no_device` (installed, but no
+authorised Android device — including adb missing or a device still
+waiting for its owner to tap Allow), `locked`, and `ready`. The PC
+window shows the same thing as a plain **Phone control** line — Not
+set up / No phone found / Phone locked / Ready — with a short setup
+checklist: turn on Developer options, then USB debugging or Wireless
+debugging, then pair or allow this PC; the owner unlocks the phone.
+
+**Setup:** install phone-harness on the PC by its own documented route
+(`uv tool install --python 3.12 phone-harness`, or `pip install
+phone-harness`), install adb, enable USB or Wireless debugging on the
+phone, and tap Allow. This project installs none of that itself and
+contains no phone-harness code, account, key or secret.
+
+**Proven vs unproven:** proven by `tests/test_phone_control.py` with a
+stubbed runner only — status parsing for all four states, adb device
+parsing, argv/stdin construction for tap/type/scroll/open-app,
+validation bounds, blocklist refusal (including while a blocked app is
+in the foreground), the supervised call-setup gate, CLI `OPS` dispatch
+and MCP tool registration. **Unproven:** everything on a real phone.
+No Android device was attached while this was built, phone-harness and
+adb are not installed in this VM, and no real tap, screenshot, pairing
+or app launch has happened yet. First real test is on Joshua's Galaxy
+and Mint PC, with him watching the phone.

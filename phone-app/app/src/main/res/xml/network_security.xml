@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cleartext is for the user's own PC on their home WiFi (pairing/status,
+     an arbitrary LAN address). Provider APIs are HTTPS-only in code. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

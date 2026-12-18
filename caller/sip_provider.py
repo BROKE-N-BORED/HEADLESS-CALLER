@@ -59,12 +59,27 @@ class SipConfig:
                 "credentials": "runtime environment/secure config only"}
 
 
+def line_config_path() -> Path:
+    """The private carrier-line file the paired phone app can store
+    (caller.phone_home POST /line). Same JSON fields as CALLER_SIP_CONFIG,
+    plus provider/number labels this module ignores."""
+    return core.data_dir() / "sip-line.json"
+
+
 def config_present() -> bool:
-    return bool(os.environ.get("CALLER_SIP_CONFIG")) or all(os.environ.get(ENV[k]) for k in REQUIRED)
+    return (bool(os.environ.get("CALLER_SIP_CONFIG"))
+            or all(os.environ.get(ENV[k]) for k in REQUIRED)
+            or line_config_path().is_file())
 
 
 def load_config() -> SipConfig:
+    # Priority: explicit CALLER_SIP_CONFIG, then a full runtime environment,
+    # then the paired phone's stored line — so the program and the phone
+    # use the same line without anyone copying credentials around.
     path = os.environ.get("CALLER_SIP_CONFIG")
+    if not path and not all(os.environ.get(ENV[k]) for k in REQUIRED) \
+            and line_config_path().is_file():
+        path = str(line_config_path())
     if path:
         p = Path(path).expanduser()
         if not p.is_file():
@@ -303,6 +318,7 @@ class RtpMedia:
     def __init__(self, cfg: SipConfig, local_ip: str):
         self.cfg, self.sock, self.listener, self.buffer = cfg, None, None, b""
         self.remote = None
+        self.dtmf_events = []   # RFC 4733 event codes received while listening
         self.seq = secrets.randbelow(30000)
         self.ts = secrets.randbelow(1_000_000)
         self.ssrc = secrets.randbits(32)
@@ -402,7 +418,10 @@ class RtpMedia:
                 packet = self._recv_packet(silence if payloads else max(0.01, deadline - now))
             except (socket.timeout, TimeoutError, OSError, RuntimeError):
                 break  # silence or the other side hung up
-            if len(packet) >= 12 and (packet[1] & 0x7F) == 0:
+            if len(packet) >= 13 and (packet[1] & 0x7F) == 101:
+                if packet[12] not in self.dtmf_events:
+                    self.dtmf_events.append(packet[12])
+            elif len(packet) >= 12 and (packet[1] & 0x7F) == 0:
                 if started is None: started = time.monotonic()
                 payloads.append(packet[12:])
         return (audioop.ulaw2lin(b"".join(payloads), 2) if payloads else b""), len(payloads)
@@ -456,9 +475,11 @@ def _heard(stt, pcm: bytes) -> str:
     return " ".join(s.text.strip() for s in segments).strip()
 
 
-def provider_call(args: dict) -> dict:
+def provider_call(args: dict, cfg: SipConfig | None = None) -> dict:
     """One explicitly authorised, profile-driven call through the runtime-
-    configured SIP account. No bulk dialling, retries or commitments."""
+    configured SIP account. No bulk dialling, retries or commitments.
+    ``cfg`` lets caller.phone_home point the same call machinery at our own
+    home SIP server (the program extension) instead of the carrier line."""
     required = ("engine", "voice", "stt_model", "register_first", "pace_audio",
                 "dtmf_digits", "timeout_seconds", "listen_timeout_seconds",
                 "silence_seconds", "max_listen_seconds", "call_id")
@@ -479,7 +500,7 @@ def provider_call(args: dict) -> dict:
     conversation = core._make_conversation(args, prepared) if prepared["valid"] else None
     if not prepared["valid"]:
         return {"status": "invalid", **prepared}
-    cfg = load_config()
+    cfg = cfg or load_config()
     uri = _destination_uri(cfg, prepared["destination"])
     from faster_whisper import WhisperModel
     stt = WhisperModel(args["stt_model"], device="cpu", compute_type="int8",

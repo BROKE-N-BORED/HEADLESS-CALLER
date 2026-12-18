@@ -145,8 +145,10 @@ class _Conn:
 class WifiSipServer:
     """Registrar + call router + media relay with server-side recording."""
 
-    def __init__(self, host: str, port: int, domain: str):
+    def __init__(self, host: str, port: int, domain: str, advertised_host: str | None = None):
         self.host, self.domain = host, domain
+        # Bind may be 0.0.0.0; SIP/SDP must name an address endpoints can reach.
+        self.advertised = advertised_host or host
         self.accounts = _load_accounts()
         if self.accounts["domain"] != domain:
             raise ValueError("domain does not match wifi-accounts.json")
@@ -192,6 +194,15 @@ class WifiSipServer:
             'algorithm=MD5, qop="auth"'], to_tag=secrets.token_hex(4))
 
     def _authenticated(self, msg, method) -> str | None:
+        # Re-read the small accounts file so an extension paired or rotated
+        # while the server is running (caller.phone_home) works at once,
+        # with no restart. A mismatched/unreadable file keeps the old copy.
+        try:
+            fresh = _load_accounts()
+            if fresh.get("domain") == self.domain:
+                self.accounts = fresh
+        except (OSError, ValueError):
+            pass
         p = _params(msg.header("authorization") or msg.header("proxy-authorization"))
         ext = p.get("username", "")
         account = self.accounts["extensions"].get(ext)
@@ -245,12 +256,12 @@ class WifiSipServer:
         sdp = self._server_sdp()
         invite = "\r\n".join([
             f"INVITE sip:{target}@{self.domain} SIP/2.0",
-            f"Via: SIP/2.0/TCP {self.host}:{self.port};branch={branch};rport",
+            f"Via: SIP/2.0/TCP {self.advertised}:{self.port};branch={branch};rport",
             "Max-Forwards: 69",
             f"From: <sip:{caller}@{self.domain}>;tag={tag}",
             f"To: <sip:{target}@{self.domain}>",
             f"Call-ID: {call_id}@wifi-server", "CSeq: 1 INVITE",
-            f"Contact: <sip:{caller}@{self.host}:{self.port};transport=tcp>",
+            f"Contact: <sip:{caller}@{self.advertised}:{self.port};transport=tcp>",
             "Content-Type: application/sdp",
             f"Content-Length: {len(sdp.encode())}"]) + "\r\n\r\n" + sdp
         callee.send(invite); self.log.append(invite.split("\r\n")[0])
@@ -282,19 +293,19 @@ class WifiSipServer:
                              daemon=True).start()
         ack = "\r\n".join([
             f"ACK sip:{target}@{self.domain} SIP/2.0",
-            f"Via: SIP/2.0/TCP {self.host}:{self.port};branch=z9hG4bK{secrets.token_hex(8)};rport",
+            f"Via: SIP/2.0/TCP {self.advertised}:{self.port};branch=z9hG4bK{secrets.token_hex(8)};rport",
             "Max-Forwards: 69", f"From: <sip:{caller}@{self.domain}>;tag={tag}",
             f"To: <sip:{target}@{self.domain}>" + (f";tag={call['to_tag']}" if call["to_tag"] else ""),
             f"Call-ID: {call_id}@wifi-server", "CSeq: 1 ACK", "Content-Length: 0"]) + "\r\n\r\n"
         callee.send(ack)
         self._respond(conn, msg, 200, "OK", body=self._server_sdp(),
-                      extra=[f"Contact: <sip:{target}@{self.host}:{self.port};transport=tcp>"],
+                      extra=[f"Contact: <sip:{target}@{self.advertised}:{self.port};transport=tcp>"],
                       to_tag=secrets.token_hex(4))
 
     def _server_sdp(self):
         return "\r\n".join([
-            "v=0", f"o=- {secrets.randbelow(10**9)} 1 IN IP4 {self.host}",
-            "s=wifi-caller-server", f"c=IN IP4 {self.host}", "t=0 0",
+            "v=0", f"o=- {secrets.randbelow(10**9)} 1 IN IP4 {self.advertised}",
+            "s=wifi-caller-server", f"c=IN IP4 {self.advertised}", "t=0 0",
             f"m=audio {self.port} TCP/RTP/AVP 0 101", "a=rtpmap:0 PCMU/8000",
             "a=rtpmap:101 telephone-event/8000", "a=fmtp:101 0-16",
             "a=ptime:20", "a=sendrecv", "a=setup:active", "a=connection:new"]) + "\r\n"
@@ -330,7 +341,7 @@ class WifiSipServer:
                 try:
                     other.send("\r\n".join([
                         f"BYE sip:{call['callee']}@{self.domain} SIP/2.0",
-                        f"Via: SIP/2.0/TCP {self.host}:{self.port};branch=z9hG4bK{secrets.token_hex(8)};rport",
+                        f"Via: SIP/2.0/TCP {self.advertised}:{self.port};branch=z9hG4bK{secrets.token_hex(8)};rport",
                         "Max-Forwards: 69",
                         f"From: <sip:{call['caller']}@{self.domain}>;tag={call['from_tag']}",
                         f"To: <sip:{call['callee']}@{self.domain}>" + (f";tag={call['to_tag']}" if call["to_tag"] else ""),

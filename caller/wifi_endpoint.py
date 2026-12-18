@@ -17,8 +17,10 @@ from .wifi_server import _read_sip
 
 
 class WifiEndpoint:
-    def __init__(self, host, port, domain, extension, timeout=20.0):
-        password = os.environ.get("CALLER_WIFI_ENDPOINT_PASSWORD")
+    def __init__(self, host, port, domain, extension, timeout=20.0, password=None):
+        # Runtime only, either way: the environment, or a caller that read
+        # its own private 0600 config (caller.phone_home's program line).
+        password = password or os.environ.get("CALLER_WIFI_ENDPOINT_PASSWORD")
         if not password:
             raise ValueError("set CALLER_WIFI_ENDPOINT_PASSWORD at runtime")
         self.cfg = SipConfig(host=host, port=int(port), transport="tcp", domain=domain,
@@ -95,6 +97,7 @@ class WifiEndpoint:
             received += n; heard_packets.append(n)
         result = {"extension": self.cfg.username, "invite": invite.start,
                   "rtp_sent": sent, "rtp_received": received,
+                  "dtmf_events": list(media.dtmf_events),
                   "caller_turn_packets": heard_packets, "sip_messages": self.log}
         self._answer_bye()
         media.close()

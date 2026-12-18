@@ -12,3 +12,8 @@ test-data-wifi/
 .env
 *credentials*
 *secret*
+# Private 0600 phone-home state and carrier line — never push these
+phone-home.json
+sip-line.json
+wifi-accounts.json
+.phone-home.lock
