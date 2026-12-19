@@ -3,7 +3,7 @@
 No real adb device, no network, no phone-harness installation and no
 real device action: every subprocess the adapter would run is captured
 by StubRunner and answered from canned output.  What is proven here is
-parsing, validation, blocklist refusal, script construction, the CLI
+parsing, validation, script construction, the app-call flow, the CLI
 dispatch table and MCP registration -- never a real phone.
 """
 import asyncio, json, subprocess, sys, tempfile
@@ -202,30 +202,41 @@ def test_validation():
     ok("validation bounds, nothing reaches the runner")
 
 
-def test_blocklist_open_app():
-    control, runner = action_control()
+def any_app_control():
+    def handle(argv, script):
+        if argv[0] == "adb":
+            return CompletedRun(0, ADB_ONE)
+        if "open_app(" in script:
+            return payload_run({"ok": True, "package": "x",
+                                "launched_app_id": "x",
+                                "foreground_verified": True,
+                                "current_app": "x"})
+        raise AssertionError("unexpected call: " + str(argv))
+    runner = StubRunner(handle)
+    return PhoneControl(runner=runner,
+                        which=which_for("phone-harness", "adb")), runner
+
+
+def test_any_app_opens():
+    # No blocklist (Joshua, 2026-12-18): free calling apps and the
+    # native dialer open like any other app.
+    control, _ = any_app_control()
     for package in ("com.textnow", "com.google.android.apps.googlevoice",
                     "com.talkatone.www", "com.pinger.textfree",
-                    "com.pinger.textfree.call", "com.google.android.dialer"):
-        try:
-            control.open_app({"package": package})
-            raise AssertionError(f"blocked package opened: {package}")
-        except PhoneControlError as e:
-            assert "refused" in str(e)
-    assert not runner.calls
-    ok("blocklist: calling-service + dialer packages refused")
+                    "com.pinger.textfree.call", "com.google.android.dialer",
+                    "com.android.dialer", "com.samsung.android.dialer"):
+        result = control.open_app({"package": package})
+        assert result["foreground_verified"] is True, package
+    ok("no blocklist: calling apps + native dialer open")
 
 
-def test_blocklist_foreground():
-    control, runner = action_control(current="com.textnow")
-    try:
-        control.tap({"x": 10, "y": 10})
-        raise AssertionError("tap allowed in a blocked foreground app")
-    except PhoneControlError as e:
-        assert "refused" in str(e)
-    assert len(runner.calls) == 1  # foreground check only, no tap script
-    assert "tap(10, 10)" not in runner.calls[0][1]
-    ok("blocklist: no operation while a blocked app is in front")
+def test_foreground_never_refused():
+    for current in ("com.textnow", "com.google.android.dialer"):
+        control, runner = action_control(current=current)
+        result = control.tap({"x": 10, "y": 10})
+        assert result["status"] == "completed"
+        assert "tap(10, 10)" in runner.calls[-1][1]
+    ok("no foreground refusal: tap works in calling/dialer apps")
 
 
 def open_control():
@@ -254,18 +265,107 @@ def test_open_app_and_call_setup():
     assert result["foreground_verified"] is True
     assert 'open_app("com.brokenbored.caller")' in runner.calls[-1][1]
 
-    gated, gated_runner = open_control()
-    try:
-        gated.call_setup({})
-        raise AssertionError("call setup ran without the supervised flag")
-    except PhoneControlError as e:
-        assert "supervised" in str(e)
-    assert not gated_runner.calls
-
-    result = control.call_setup({"supervised": True})
+    # No supervised gate (Joshua, 2026-12-18): his instruction is the
+    # initiation, so call setup runs with no flag at all.
+    result = control.call_setup({})
     assert result["call_placed"] is False and result["call_answered"] is False
     assert result["package"] == "com.brokenbored.caller"
-    ok("open own app + supervised call-setup gate")
+    ok("open own app + call setup, no supervised flag")
+
+
+def app_call_control(texts, package="com.textnow"):
+    def handle(argv, script):
+        if argv[0] == "adb":
+            return CompletedRun(0, ADB_ONE)
+        if "ensure_device" in script:
+            return payload_run({"ok": True, "connection_state": "ready",
+                                "current_app": "com.android.launcher",
+                                "bounds": {"x": 0, "y": 0, "w": 1, "h": 1}})
+        if "open_app(" in script:
+            return payload_run({"ok": True, "package": package,
+                                "launched_app_id": package,
+                                "foreground_verified": True,
+                                "current_app": package})
+        if "screenshot(" in script:
+            return payload_run({"ok": True, "screenshot_path": "/tmp/x.png",
+                                "screen": [{"text": t} for t in texts],
+                                "accessibility_tree": None,
+                                "accessibility_tree_error": None,
+                                "current_app": package})
+        if "type_text(" in script:
+            return payload_run({"ok": True, "typed_characters": 13,
+                                "current_app": package})
+        raise AssertionError("unexpected script: " + script[:200])
+    runner = StubRunner(handle)
+    control = PhoneControl(runner=runner,
+                           which=which_for("phone-harness", "adb"),
+                           screenshot_dir=tempfile.mkdtemp())
+    return control, runner
+
+
+def test_app_call_login_wall():
+    control, runner = app_call_control(
+        ["Welcome back", "Log in", "Email", "Password", "Forgot password"])
+    result = control.app_call({"package": "com.textnow",
+                               "number": "+1 (302) 555-0123"})
+    assert result["screen_state"] == "login_wall"
+    assert result["number"] == "+13025550123"
+    assert result["number_entered"] is False
+    assert result["call_tapped"] is False
+    assert result["account_created"] is False
+    assert not any("type_text(" in (c[1] or "") for c in runner.calls)
+    ok("app call: login wall reported, nothing entered")
+
+
+def test_app_call_signup_wall():
+    control, runner = app_call_control(
+        ["Create your account", "Sign up free", "Get started"])
+    result = control.app_call({"package": "com.textnow",
+                               "number": "3025550123"})
+    assert result["screen_state"] == "signup_wall"
+    assert result["number_entered"] is False
+    assert not any("type_text(" in (c[1] or "") for c in runner.calls)
+    ok("app call: signup wall reported, nothing entered")
+
+
+def test_app_call_dialer_enters_number():
+    control, runner = app_call_control(
+        ["Enter number", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+         "*", "0", "#", "Call"])
+    result = control.app_call({"package": "com.textnow",
+                               "number": "+1 (302) 555-0123"})
+    assert result["screen_state"] == "dialer"
+    assert result["number_entered"] is True
+    assert result["call_tapped"] is False
+    typed = [c[1] for c in runner.calls if "type_text(" in (c[1] or "")]
+    assert len(typed) == 1 and 'type_text("+13025550123")' in typed[0]
+    assert not any("tap(" in (c[1] or "") for c in runner.calls)
+    ok("app call: dialer -> number entered, stops before Call")
+
+
+def test_app_call_validation():
+    runner = StubRunner(lambda a, s: (_ for _ in ()).throw(AssertionError()))
+    control = PhoneControl(runner=runner,
+                           which=which_for("phone-harness", "adb"))
+    bad = [
+        {"package": "com.textnow", "number": "call me"},
+        {"package": "com.textnow", "number": ""},
+        {"package": "com.textnow", "number": "12"},
+        {"package": "com.textnow", "number": "1" * 17},
+        {"package": "com.textnow", "number": None},
+        {"package": "com.textnow", "number": 42},
+        {"package": "not a package", "number": "3025550123"},
+        {"package": "com.textnow"},
+        {"number": "3025550123"},
+    ]
+    for args in bad:
+        try:
+            control.app_call(args)
+            raise AssertionError(f"invalid app_call accepted: {args}")
+        except PhoneControlError:
+            pass
+    assert not runner.calls
+    ok("app call: number/package validation before the runner")
 
 
 def test_devices_operation():
@@ -293,13 +393,14 @@ def test_ops_dispatch():
         for name in ("phone_control_status", "phone_control_devices",
                      "phone_control_screen", "phone_control_tap",
                      "phone_control_type", "phone_control_scroll",
-                     "phone_control_open_app", "phone_control_call_setup"):
+                     "phone_control_open_app", "phone_control_call_setup",
+                     "phone_control_app_call"):
             assert name in OPS, name
         result = OPS["phone_control_status"]({})
         assert result["state"] == "ready"
     finally:
         phone_control.set_default_control(None)
-    ok("CLI OPS dispatch for all 8 operations")
+    ok("CLI OPS dispatch for all 9 operations")
 
 
 def test_cli_json():
@@ -331,10 +432,12 @@ def test_mcp_registration():
     for name in ("phone_control_status", "phone_control_devices",
                  "phone_control_screen", "phone_control_tap",
                  "phone_control_type", "phone_control_scroll",
-                 "phone_control_open_app", "phone_control_call_setup"):
+                 "phone_control_open_app", "phone_control_call_setup",
+                 "phone_control_app_call"):
         assert name in names, (name, names)
+    assert len(names) == 41, len(names)
     print("mcp tools total:", len(names))
-    ok("MCP registration for all 8 operations")
+    ok("MCP registration for all 9 operations, 41 tools total")
 
 
 def main():
@@ -346,9 +449,13 @@ def main():
     test_tap_type_scroll_construction()
     test_screen_result()
     test_validation()
-    test_blocklist_open_app()
-    test_blocklist_foreground()
+    test_any_app_opens()
+    test_foreground_never_refused()
     test_open_app_and_call_setup()
+    test_app_call_login_wall()
+    test_app_call_signup_wall()
+    test_app_call_dialer_enters_number()
+    test_app_call_validation()
     test_devices_operation()
     test_ops_dispatch()
     test_cli_json()

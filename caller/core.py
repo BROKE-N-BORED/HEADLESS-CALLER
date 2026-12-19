@@ -764,6 +764,7 @@ OPS = {
     "phone_control_scroll": lambda a: __import__("caller.phone_control", fromlist=["x"]).phone_control_scroll(a),
     "phone_control_open_app": lambda a: __import__("caller.phone_control", fromlist=["x"]).phone_control_open_app(a),
     "phone_control_call_setup": lambda a: __import__("caller.phone_control", fromlist=["x"]).phone_control_call_setup(a),
+    "phone_control_app_call": lambda a: __import__("caller.phone_control", fromlist=["x"]).phone_control_app_call(a),
     "status": lambda a=None: {"status": "ready",
         "external_calling": __import__("caller.sip_provider", fromlist=["x"]).config_present(),
         "sip_provider_mode": "implemented; runtime account required",

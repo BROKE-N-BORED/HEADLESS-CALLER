@@ -90,6 +90,8 @@ def phone_control_scroll(args: dict) -> dict: return OPS["phone_control_scroll"]
 def phone_control_open_app(args: dict) -> dict: return OPS["phone_control_open_app"](args)
 @mcp.tool()
 def phone_control_call_setup(args: dict) -> dict: return OPS["phone_control_call_setup"](args)
+@mcp.tool()
+def phone_control_app_call(args: dict) -> dict: return OPS["phone_control_app_call"](args)
 
 if __name__ == "__main__":
     mcp.run(transport="stdio")

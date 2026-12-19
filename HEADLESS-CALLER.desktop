@@ -2,7 +2,7 @@
 Type=Application
 Name=HEADLESS-CALLER
 Comment=Your phone and your program, on your own WiFi
-Exec=python3 -c "import os,sys,subprocess; d=os.path.dirname(sys.argv[1]) if len(sys.argv)>1 and sys.argv[1] else os.getcwd(); v=os.path.join(d,'.venv','bin','python'); p=v if os.path.exists(v) else sys.executable; subprocess.call([p,os.path.join(d,'headless_caller_gui.py')])" %k
+Exec=python3 -c "import os,sys,subprocess; d=os.path.dirname(sys.argv[1]) if len(sys.argv)>1 and sys.argv[1] else os.getcwd(); v=os.path.join(d,'.venv','bin','python'); p=v if os.path.exists(v) else sys.executable; e=dict(os.environ); e['PATH']=os.path.join(d,'.venv','bin')+':'+e.get('PATH',''); e.setdefault('PHONE_HARNESS_ADB','/usr/bin/adb'); subprocess.call([p,os.path.join(d,'headless_caller_gui.py')],env=e)" %k
 Icon=call-start
 Terminal=false
 Categories=Network;Telephony;

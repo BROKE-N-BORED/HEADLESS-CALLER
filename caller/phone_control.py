@@ -20,14 +20,23 @@ CONTROL LINK ONLY -- read this before using it:
 * Call audio still lives on the phone itself or in HEADLESS-CALLER's
   existing SIP phone <-> program path (``caller/phone_home.py``).
 * This adapter creates no number, no mobile service and no PSTN access.
-* It does not automate TextNow, Google Voice, Talkatone, TextFree or any
-  other third-party calling service, and it refuses to open or operate
-  their packages.
+* There are no package blocklists and no supervised-mode gates in
+  this adapter: Joshua's instruction is what initiates every action,
+  and the link may open and operate any app on the phone -- free
+  calling apps from the Play Store (TextNow, Google Voice, Talkatone,
+  TextFree), the phone's own dialer, anything installed.
+* The ``phone_control_app_call`` operation opens a calling app Joshua
+  names, but it never creates an account, never enters credentials,
+  never agrees to terms and never completes a signup: it stops at a
+  login or signup wall and reports it, because the account is his own
+  step.  If the app shows its own dialer with no account in the way,
+  it may enter a number and then STOP before the call control -- a
+  person taps Call.  Any call placed inside those apps sounds on the
+  phone only; this adapter hears none of it.
 * It never unlocks a phone, types a PIN/password/2FA code, or changes a
   phone setting.  A locked Android is reported as locked.
-* It has no native-dialer calling operation at all in v1.  The only call
-  setup action opens HEADLESS-CALLER's own Android app,
-  ``com.brokenbored.caller``, so the existing SIP path remains the call
+* The other call setup action opens HEADLESS-CALLER's own Android app,
+  ``com.brokenbored.caller``, so the existing SIP path remains a call
   path.
 * Nothing is selected by default.  Until the external command is
   installed and an Android device is connected and authorised, every
@@ -54,29 +63,10 @@ HARNESS_COMMAND = "phone-harness"
 ADB_COMMAND = "adb"
 OWN_PACKAGE = "com.brokenbored.caller"
 
-# Third-party calling-service packages this adapter refuses to open or
-# operate.  Prefixes are intentional: e.g. TextFree ships both
-# com.pinger.textfree and com.pinger.textfree.call (Google Play listing
-# ids checked 2026-12-18).  Google Voice's package is
-# com.google.android.apps.googlevoice and TextNow's is com.textnow.
-BLOCKED_PACKAGES = (
-    "com.textnow",                              # TextNow
-    "com.google.android.apps.googlevoice",      # Google Voice
-    "com.talkatone.www",                        # Talkatone
-    "com.pinger.textfree",                      # TextFree (prefix)
-)
-
-# The native dialer / telephony UI is not a call path in v1: there is no
-# operation here that places a call through it, and opening it through
-# the generic open-app operation is refused as well.
-BLOCKED_DIALER_PACKAGES = (
-    "com.android.dialer",
-    "com.android.phone",
-    "com.android.incallui",
-    "com.google.android.dialer",
-    "com.samsung.android.dialer",
-    "com.samsung.android.incallui",
-)
+# Deliberately NO package blocklist (Joshua, 2026-12-18): he never
+# asked for one.  His instruction initiates every action, and the
+# control link may open and operate any app on the phone, including
+# the native dialer and free calling apps from the Play Store.
 
 _PACKAGE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$")
 _MARKER = "HEADLESS_CALLER_JSON:"
@@ -183,24 +173,13 @@ def parse_harness_payload(stdout: str) -> dict:
     return payload
 
 
-def is_blocked_package(package: str) -> bool:
-    pkg = str(package or "").strip().lower()
-    blocked = BLOCKED_PACKAGES + BLOCKED_DIALER_PACKAGES
-    return any(pkg == prefix or pkg.startswith(prefix + ".")
-               for prefix in blocked)
-
-
 def validate_package(package: Any) -> str:
+    """Format sanity only -- any real package name is accepted."""
     if not isinstance(package, str):
         raise PhoneControlError("package must be a package-name string")
     pkg = package.strip()
     if not pkg or len(pkg) > 128 or not _PACKAGE_RE.match(pkg):
         raise PhoneControlError(f"invalid package name: {package!r}")
-    if is_blocked_package(pkg):
-        raise PhoneControlError(
-            f"refused: {pkg} is a third-party calling service or native "
-            "dialer package; this adapter only operates HEADLESS-CALLER's "
-            "own app and generic device UI")
     return pkg
 
 
@@ -227,6 +206,75 @@ def _validate_text(text: Any) -> str:
     return text
 
 
+_NUMBER_RE = re.compile(r"^\+?[0-9*#]+$")
+
+
+def _validate_call_number(number: Any) -> str:
+    """Clean a number for the app-call operation -- data sanity only.
+
+    Spaces, dashes and parentheses are stripped; what remains must be
+    digits, ``*``, ``#`` and at most one leading ``+``, 3-16 characters.
+    """
+    if not isinstance(number, str):
+        raise PhoneControlError("number must be a string")
+    cleaned = re.sub(r"[\s\-()]+", "", number)
+    if not cleaned or not _NUMBER_RE.match(cleaned):
+        raise PhoneControlError(
+            f"invalid phone number: {number!r} (digits, * and # only, "
+            "with at most one leading +)")
+    if not 3 <= len(cleaned) <= 16:
+        raise PhoneControlError(
+            "phone number must be 3 to 16 characters after cleaning")
+    return cleaned
+
+
+def _collect_screen_texts(payload: dict) -> list[str]:
+    """All visible text strings from a screen() payload, in order."""
+    texts: list[str] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key in ("text", "content_description",
+                           "contentDescription") and isinstance(value, str):
+                    if value.strip():
+                        texts.append(value.strip())
+                else:
+                    walk(value)
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                walk(item)
+
+    walk(payload.get("screen"))
+    walk(payload.get("accessibility_tree"))
+    seen: list[str] = []
+    for text in texts:
+        if text not in seen:
+            seen.append(text)
+    return seen
+
+
+_SIGNUP_WORDS = ("sign up", "create account", "create your account",
+                 "get started", "join now", "sign-up")
+_LOGIN_WORDS = ("log in", "login", "sign in", "welcome back",
+                "forgot password")
+_KEYPAD_LABELS = set("0123456789*#")
+
+
+def _classify_app_screen(texts: list[str]) -> str:
+    """Name the screen a calling app landed on: signup_wall,
+    login_wall, dialer, home or unknown -- from its visible text."""
+    joined = " ".join(texts).lower()
+    if any(word in joined for word in _SIGNUP_WORDS):
+        return "signup_wall"
+    if any(word in joined for word in _LOGIN_WORDS):
+        return "login_wall"
+    keypad = {t for t in texts if t in _KEYPAD_LABELS}
+    if len(keypad) >= 6 and "call" in joined:
+        return "dialer"
+    return "home" if texts else "unknown"
+
+
 def _looks_locked(text: str) -> bool:
     low = str(text or "").lower()
     return any(word in low for word in (
@@ -243,19 +291,15 @@ def _script(step: str, body: str) -> str:
         f"print({_MARKER!r} + _json.dumps(_payload))\n")
 
 
-def _guard_body() -> str:
-    blocked = json.dumps(list(BLOCKED_PACKAGES + BLOCKED_DIALER_PACKAGES))
+def _current_body() -> str:
+    """Script fragment that records the foreground app in ``_current``
+    (reporting only -- nothing is refused because of it)."""
     return (
-        f"_blocked = {blocked}\n"
         "_current = None\n"
         "try:\n"
         "    _current = current_app()\n"
         "except Exception:\n"
-        "    _current = None\n"
-        "if _current and any(_current == _p or _current.startswith(_p + '.') "
-        "for _p in _blocked):\n"
-        "    raise RuntimeError('refused: foreground app is a blocked "
-        "calling-service or dialer package: ' + str(_current))\n")
+        "    _current = None\n")
 
 
 class PhoneControl:
@@ -409,27 +453,6 @@ class PhoneControl:
                 "devices": devices,
                 "harness_android_output": harness_output[:4000]}
 
-    def _foreground_package(self) -> str | None:
-        body = ("try:\n"
-                "    _current = current_app()\n"
-                "except Exception:\n"
-                "    _current = None\n"
-                "_payload = {'ok': True, 'current_app': _current}\n")
-        try:
-            payload = self._run_script("read the foreground app", body,
-                                       timeout=30)
-        except PhoneControlError:
-            return None
-        current = payload.get("current_app")
-        return str(current) if current else None
-
-    def _refuse_blocked_foreground(self) -> None:
-        current = self._foreground_package()
-        if current and is_blocked_package(current):
-            raise PhoneControlError(
-                f"refused: the foreground app is {current}, a blocked "
-                "third-party calling service or native dialer package")
-
     # ------------------------------------------------------------- actions
     def screen(self, args: dict | None = None) -> dict:
         args = args or {}
@@ -437,11 +460,10 @@ class PhoneControl:
         if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) \
                 or not 0 <= float(confidence) <= 1:
             raise PhoneControlError("min_confidence must be between 0 and 1")
-        self._refuse_blocked_foreground()
         self._screenshot_dir.mkdir(parents=True, exist_ok=True)
         path = self._screenshot_dir / time.strftime("screen-%Y%m%d-%H%M%S.png")
         body = (
-            _guard_body() +
+            _current_body() +
             f"_path = screenshot({str(path)!r})\n"
             f"_boxes = screen(min_confidence={float(confidence)!r})\n"
             "_tree = None\n"
@@ -461,8 +483,7 @@ class PhoneControl:
         args = args or {}
         x = _validate_coord(args.get("x"), "x")
         y = _validate_coord(args.get("y"), "y")
-        self._refuse_blocked_foreground()
-        body = (_guard_body() +
+        body = (_current_body() +
                 f"tap({x}, {y})\n"
                 "_payload = {'ok': True, 'tapped': {'x': " + str(x) +
                 ", 'y': " + str(y) + "}, 'current_app': _current}\n")
@@ -472,8 +493,7 @@ class PhoneControl:
     def type_text(self, args: dict | None = None) -> dict:
         args = args or {}
         text = _validate_text(args.get("text"))
-        self._refuse_blocked_foreground()
-        body = (_guard_body() +
+        body = (_current_body() +
                 f"type_text({json.dumps(text)})\n"
                 f"_payload = {{'ok': True, 'typed_characters': {len(text)}, "
                 "'current_app': _current}\n")
@@ -490,8 +510,7 @@ class PhoneControl:
         if isinstance(amount, bool) or not isinstance(amount, (int, float)) \
                 or not 0.05 <= float(amount) <= 1.0:
             raise PhoneControlError("amount must be between 0.05 and 1.0")
-        self._refuse_blocked_foreground()
-        body = (_guard_body() +
+        body = (_current_body() +
                 f"scroll({json.dumps(direction)}, amount={float(amount)!r})\n"
                 f"_payload = {{'ok': True, 'scrolled': "
                 f"{{'direction': {json.dumps(direction)}, "
@@ -513,19 +532,13 @@ class PhoneControl:
         return {"status": "completed", **payload}
 
     def call_setup(self, args: dict | None = None) -> dict:
-        """Supervised setup: open HEADLESS-CALLER's own app on the phone.
+        """Open HEADLESS-CALLER's own app on the phone.
 
         This places no call and answers none.  It only brings our own
         app to the front so the existing SIP phone <-> program path is
-        what gets used.  It requires an explicit supervised flag on
-        every call -- there is no unattended mode.
+        what gets used.
         """
         args = args or {}
-        if args.get("supervised") is not True:
-            raise PhoneControlError(
-                "phone_control_call_setup is a supervised action: pass "
-                "{'supervised': true} to confirm a person is watching "
-                "the phone while its app is opened")
         status = self.status()
         if status.get("state") != "ready":
             raise PhoneControlError(
@@ -542,6 +555,69 @@ class PhoneControl:
                              "This control action does not place or "
                              "answer a call, and the AI is not on any "
                              "native-dialer audio path (there is none)."}
+
+
+    def app_call(self, args: dict | None = None) -> dict:
+        """Open a calling app Joshua names and set up a call in it.
+
+        Opens the app, reads the screen it lands on and reports it
+        honestly -- login wall, signup wall, dialer, home or unknown.
+        It never creates an account, enters credentials or agrees to
+        terms: at a login/signup wall it stops and reports the wall.
+        If the app's own dialer is showing with no account in the way,
+        it enters the number and STOPS before the call control: a
+        person taps Call.  Any call placed in the app sounds on the
+        phone only; this adapter hears none of it.
+        """
+        args = args or {}
+        package = validate_package(args.get("package"))
+        number = _validate_call_number(args.get("number"))
+        status = self.status()
+        if status.get("state") != "ready":
+            raise PhoneControlError(
+                f"phone is not ready for an app call "
+                f"(state: {status.get('state')}): {status.get('reason')}")
+        opened = self.open_app({"package": package})
+        screen = self.screen({})
+        texts = _collect_screen_texts(screen)
+        screen_state = _classify_app_screen(texts)
+        result = {
+            "status": "completed", "action": "app_call_setup",
+            "package": package, "number": number,
+            "opened": opened, "screen_state": screen_state,
+            "screen_text": texts[:12],
+            "screenshot_path": screen.get("screenshot_path"),
+            "number_entered": False, "call_tapped": False,
+            "account_created": False, "credentials_entered": False,
+            "boundary": "The program created no account, entered no "
+                        "credentials and agreed to no terms. Any call "
+                        "placed in this app is on the phone's own "
+                        "service; its audio stays on the phone and the "
+                        "program hears none of it.",
+        }
+        if screen_state == "dialer":
+            try:
+                self.type_text({"text": number})
+                result["number_entered"] = True
+                result["next_step"] = (
+                    "number entered, ready for a person to tap call -- "
+                    "the program stopped before the call control")
+            except PhoneControlError as e:
+                result["number_entry_error"] = str(e)
+                result["next_step"] = (
+                    "the app's dialer is showing but the number could "
+                    "not be entered from here; the screen text above "
+                    "says what the app is showing")
+        elif screen_state in ("login_wall", "signup_wall"):
+            result["next_step"] = (
+                "the app wants an account first. Signing up or logging "
+                "in is Joshua's own step -- the program stopped at "
+                "this wall and entered nothing")
+        else:
+            result["next_step"] = (
+                "the app opened on the screen described above; no "
+                "dialer was showing, so no number was entered")
+        return result
 
 
 # ------------------------------------------------------------- module API
@@ -591,3 +667,7 @@ def phone_control_open_app(a: dict | None = None) -> dict:
 
 def phone_control_call_setup(a: dict | None = None) -> dict:
     return get_default_control().call_setup(a)
+
+
+def phone_control_app_call(a: dict | None = None) -> dict:
+    return get_default_control().app_call(a)

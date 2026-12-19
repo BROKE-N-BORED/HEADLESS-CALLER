@@ -64,7 +64,7 @@ transcripts, or logs (only SIP start lines are logged).
 
 1. CLI, JSON in/out: `.venv/bin/python caller_cli.py <operation>` with a
    JSON object on stdin.
-2. Real MCP stdio server: `.venv/bin/python caller_mcp.py` (40 tools)
+2. Real MCP stdio server: `.venv/bin/python caller_mcp.py` (41 tools)
 
 Operations: profile_create/list/get/update/delete/validate,
 attachment_add/list/get/remove, script_generate, script_set, prepare_call,
@@ -251,7 +251,7 @@ credentials. CLI JSON and MCP gain `phone_status`, `phone_pair_code`,
 `phone_call` (the program rings the paired phone, profile-driven, fixed
 AI/recording disclosure unchanged, emergency numbers blocked here and in
 the server), `phone_home_serve`, and `line_status` (no account or secret in
-the output) — 40 MCP tools (the phone-control adapter below included).
+the output) — 41 MCP tools (the phone-control adapter below included).
 
 Handoff v1 is honest control-plane callback, not a live call transfer: the
 app can queue "have the program call me," the request shows in
@@ -314,16 +314,19 @@ never used, and no cloud account exists here.
 
 - It moves fingers on a screen. It is **not an audio link**: call audio
   still lives on the phone itself, or in the SIP phone <-> program path
-  above. The AI is not on any native-dialer audio path — there is no
-  native-dialer calling operation in this adapter at all.
+  above. A call placed inside an app on the phone sounds on the phone
+  only; the program hears none of it.
 - It creates **no number, no mobile service and no PSTN access**. The
   carrier/number situation is unchanged (`NUMBER-ROUTES.md`).
-- It does **not** automate TextNow, Google Voice, Talkatone or TextFree:
-  their packages (`com.textnow`,
-  `com.google.android.apps.googlevoice`, `com.talkatone.www`,
-  `com.pinger.textfree*`) are blocklisted, as are native dialer
-  packages, and the adapter refuses to open them or act while one is in
-  the foreground.
+- It opens and operates **any app on the phone** at Joshua's
+  instruction — free calling apps from the Play Store (TextNow, Google
+  Voice, Talkatone, TextFree), the phone's own dialer, anything
+  installed. There are no package blocklists and no supervised-mode
+  gates in this adapter: his instruction is what starts an action.
+  The one thing it never does inside a calling app is create an
+  account, enter credentials or agree to terms — accounts are his own
+  step, and `phone_control_app_call` stops at a login or signup wall
+  and reports it instead.
 - It never unlocks a phone or types a PIN, password or 2FA code, and it
   changes no phone settings. A locked phone is reported as locked.
 
@@ -332,11 +335,15 @@ never used, and no cloud account exists here.
 (screenshot PNG saved under `output/phone-control/`, plus screen text
 and the accessibility tree when the phone offers one),
 `phone_control_tap`, `phone_control_type`, `phone_control_scroll`,
-`phone_control_open_app` (package name; blocklist enforced), and
-`phone_control_call_setup` — a supervised action, requiring
-`{"supervised": true}` on every call, that only opens HEADLESS-CALLER's
-own app (`com.brokenbored.caller`) on the phone so the existing SIP
-path is used. It places and answers no call.
+`phone_control_open_app` (any package name),
+`phone_control_call_setup` — opens HEADLESS-CALLER's own app
+(`com.brokenbored.caller`) on the phone so the existing SIP path is
+used; it places and answers no call — and `phone_control_app_call`:
+opens a calling app Joshua names (`{"package": ..., "number": ...}`),
+reports the screen it lands on (login wall / signup wall / dialer /
+home), and if the app's own dialer is showing with no account in the
+way, enters the number and stops before the call control — number
+entered, ready for a person to tap call.
 
 **Status is honest and nothing is selected by default:**
 `phone_control_status` distinguishes `not_installed` (no
@@ -357,9 +364,9 @@ contains no phone-harness code, account, key or secret.
 **Proven vs unproven:** proven by `tests/test_phone_control.py` with a
 stubbed runner only — status parsing for all four states, adb device
 parsing, argv/stdin construction for tap/type/scroll/open-app,
-validation bounds, blocklist refusal (including while a blocked app is
-in the foreground), the supervised call-setup gate, CLI `OPS` dispatch
-and MCP tool registration. **Unproven:** everything on a real phone.
+validation bounds, the call-setup and app-call flows (including
+app-call number validation and login-wall reporting), CLI `OPS`
+dispatch and MCP tool registration. **Unproven:** everything on a real phone.
 No Android device was attached while this was built, phone-harness and
 adb are not installed in this VM, and no real tap, screenshot, pairing
 or app launch has happened yet. First real test is on Joshua's Galaxy
